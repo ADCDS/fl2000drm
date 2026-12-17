@@ -123,6 +123,7 @@ struct fl2000 {
 	 * loop and the desktop appears frozen.
 	 */
 	struct work_struct status_work;
+	struct delayed_work delayed_vga_work;
 	atomic_t hpd_status;		/* last known: 1 = connected */
 	int edid_attempts;		/* worker-only, reset on hotplug */
 	/* protects edid_cache/edid_len/edid_valid */
