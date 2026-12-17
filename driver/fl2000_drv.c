@@ -514,6 +514,25 @@ static void fl2000_refresh_edid_cache(struct fl2000 *fl)
 	mutex_unlock(&fl->edid_lock);
 }
 
+static unsigned int vga_delay_ms;
+module_param(vga_delay_ms, uint, 0444);
+MODULE_PARM_DESC(vga_delay_ms, "Delayed forced VGA detection in milliseconds (0=disabled)");
+
+static void fl2000_delayed_vga(struct work_struct *work)
+{
+	struct fl2000 *fl = container_of(to_delayed_work(work),
+					 struct fl2000, delayed_vga_work);
+	int idx;
+
+	if (!drm_dev_enter(&fl->drm, &idx))
+		return;
+
+	atomic_set(&fl->hpd_status, 1);
+	drm_info(&fl->drm, "Delayed VGA activation\n");
+	drm_kms_helper_hotplug_event(&fl->drm);
+	drm_dev_exit(idx);
+}
+
 #define FL2000_EDID_MAX_ATTEMPTS 3
 
 static void fl2000_status_work(struct work_struct *work)
@@ -525,6 +544,9 @@ static void fl2000_status_work(struct work_struct *work)
 
 	if (!drm_dev_enter(&fl->drm, &idx))
 		return;
+
+	if (vga_delay_ms && !fl->ite_present)
+		goto out;
 
 	if (fl->ite_present) {
 		hpd = fl2000_ite_hpd(fl);
@@ -1167,6 +1189,7 @@ static int fl2000_probe(struct usb_interface *intf,
 	init_waitqueue_head(&fl->frame_wq);
 	INIT_WORK(&fl->stream_work, fl2000_stream_work);
 	INIT_WORK(&fl->status_work, fl2000_status_work);
+	INIT_DELAYED_WORK(&fl->delayed_vga_work, fl2000_delayed_vga);
 	INIT_WORK(&fl->intr_work, fl2000_intr_work);
 
 	fl->stream_wq = alloc_workqueue("fl2000-stream",
@@ -1286,6 +1309,11 @@ static int fl2000_probe(struct usb_interface *intf,
 	drm_fbdev_shmem_setup(drm, 32);
 #endif
 
+	if (vga_delay_ms && !fl->ite_present)
+		queue_delayed_work(system_unbound_wq,
+				   &fl->delayed_vga_work,
+				   msecs_to_jiffies(vga_delay_ms));
+
 	dev_info(&intf->dev,
 		 "FL2000DX on USB%c link%s, modes up to %s\n",
 		 fl->usb3 ? '3' : '2',
@@ -1307,6 +1335,7 @@ static void fl2000_disconnect(struct usb_interface *intf)
 	fl2000_intr_stop(fl);
 	drm_kms_helper_poll_fini(drm);
 	drm_dev_unplug(drm);
+	cancel_delayed_work_sync(&fl->delayed_vga_work);
 	cancel_work_sync(&fl->status_work);
 	WRITE_ONCE(fl->streaming, false);
 	cancel_work_sync(&fl->stream_work);
